@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AdWPtracker impression fixture</title>
+    <style>
+        body { margin: 0; font-family: sans-serif; }
+        .banner { height: 90px; background: #dbeafe; }
+        .creative { height: 120px; background: #dcfce7; }
+        .tall {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 180px;
+            height: 2200px;
+            background: rgba(250, 204, 21, 0.2);
+            pointer-events: none;
+        }
+        .spacer { height: 200vh; background: #f8fafc; }
+        .below { height: 160px; background: #fee2e2; }
+        #report { white-space: pre-wrap; padding: 12px; background: #111; color: #fff; }
+    </style>
+</head>
+<body>
+    <div id="report">En attente du tracking…</div>
+
+    <div class="adwptracker-zone" data-zone-id="10">
+        <div class="adwptracker-ad banner" data-ad-id="100" data-zone-id="10">
+            <a class="adwptracker-link" href="#zone" data-ad-id="100" data-zone-id="10">Header</a>
+        </div>
+    </div>
+
+    <div class="adwptracker-single-ad creative" data-ad-id="127632" data-zone-id="">
+        <a class="adwptracker-link" href="#archibat" data-ad-id="127632" data-zone-id="">Archibat Digital</a>
+    </div>
+
+    <div class="adwptracker-single-ad tall" data-ad-id="127786" data-zone-id="">
+        <a class="adwptracker-link" href="#one2" data-ad-id="127786" data-zone-id="">One2Image</a>
+    </div>
+
+    <div class="adwptracker-single-ad creative" data-ad-id="888" data-zone-id="42">
+        <a class="adwptracker-link" href="#zoned" data-ad-id="888" data-zone-id="42">Shortcode avec zone</a>
+    </div>
+
+    <div class="spacer"></div>
+    <div class="adwptracker-single-ad below" data-ad-id="555" data-zone-id="">
+        <a class="adwptracker-link" href="#below" data-ad-id="555" data-zone-id="">Sous la ligne de flottaison</a>
+    </div>
+
+    <script>
+        window.__requests = [];
+        window.fetch = function(url, opts) {
+            var params = {};
+            opts.body.forEach(function(value, key) { params[key] = value; });
+            window.__requests.push(params);
+            return Promise.resolve({ json: function() { return Promise.resolve({ success: true }); } });
+        };
+        window.adwptrackerData = {
+            ajax_url: '/wp-admin/admin-ajax.php',
+            nonce: 'cached-nonce',
+            tracking_enabled: '1',
+            debug: '0'
+        };
+    </script>
+    <script src="/assets/js/tracker.js?ver=3.7.5"></script>
+    <script>
+        function count(action, adId) {
+            return window.__requests.filter(function(request) {
+                return request.action === action && request.ad_id === String(adId);
+            }).length;
+        }
+
+        function snapshot() {
+            return {
+                cache: new URLSearchParams(location.search).get('cache') || '0',
+                viewport: { width: window.innerWidth, height: window.innerHeight },
+                impressions: {
+                    zone: count('adwptracker_track_impression', 100),
+                    archibat: count('adwptracker_track_impression', 127632),
+                    one2: count('adwptracker_track_impression', 127786),
+                    zonedShortcode: count('adwptracker_track_impression', 888),
+                    below: count('adwptracker_track_impression', 555)
+                },
+                clicks: {
+                    zone: count('adwptracker_track_click', 100),
+                    archibat: count('adwptracker_track_click', 127632),
+                    zonedShortcode: count('adwptracker_track_click', 888)
+                }
+            };
+        }
+
+        function write(report) {
+            window.__report = report;
+            document.getElementById('report').textContent = JSON.stringify(report, null, 2);
+        }
+
+        window.addEventListener('load', function() {
+            setTimeout(function() {
+                var beforeScroll = snapshot();
+                document.querySelector('[data-ad-id="555"]').scrollIntoView({ block: 'center', behavior: 'auto' });
+                setTimeout(function() {
+                    document.querySelector('[data-ad-id="100"] a').click();
+                    document.querySelector('[data-ad-id="127632"] a').click();
+                    document.querySelector('[data-ad-id="888"] a').click();
+                    var beforeDuplicate = snapshot();
+                    var script = document.createElement('script');
+                    script.src = '/assets/js/tracker.js?ver=3.7.5&duplicate=1';
+                    script.onload = function() {
+                        setTimeout(function() {
+                            var afterDuplicate = snapshot();
+                            var report = {
+                                cache: beforeDuplicate.cache,
+                                viewport: beforeDuplicate.viewport,
+                                beforeScroll: beforeScroll.impressions,
+                                afterInteraction: beforeDuplicate,
+                                afterDuplicateScript: afterDuplicate,
+                                pass: beforeScroll.impressions.zone === 1 &&
+                                    beforeScroll.impressions.archibat === 1 &&
+                                    beforeScroll.impressions.one2 === 0 &&
+                                    beforeScroll.impressions.zonedShortcode === 1 &&
+                                    beforeScroll.impressions.below === 0 &&
+                                    beforeDuplicate.impressions.below === 1 &&
+                                    beforeDuplicate.clicks.zone === 1 &&
+                                    beforeDuplicate.clicks.archibat === 1 &&
+                                    beforeDuplicate.clicks.zonedShortcode === 1 &&
+                                    afterDuplicate.impressions.zone === 1 &&
+                                    afterDuplicate.impressions.archibat === 1 &&
+                                    afterDuplicate.impressions.one2 === 0 &&
+                                    afterDuplicate.impressions.zonedShortcode === 1 &&
+                                    afterDuplicate.impressions.below === 1 &&
+                                    afterDuplicate.clicks.archibat === 1
+                            };
+                            write(report);
+                        }, 250);
+                    };
+                    document.body.appendChild(script);
+                }, 700);
+            }, 250);
+        });
+    </script>
+</body>
+</html>

@@ -10,7 +10,7 @@
     /**
      * Send AJAX request
      */
-    function sendAjax(action, data, callback) {
+    function sendAjax(action, data, callback, retried) {
         // Check if adwptrackerData is available
         if (typeof adwptrackerData === 'undefined' || !adwptrackerData.ajax_url || !adwptrackerData.nonce) {
             if (window.console) {
@@ -32,10 +32,31 @@
         fetch(adwptrackerData.ajax_url, {
             method: 'POST',
             credentials: 'same-origin',
+            cache: 'no-store',
             body: formData
         })
-        .then(response => response.json())
-        .then(callback)
+        .then(function(response) {
+            return response.text().then(function(body) {
+                if (!retried && (body === '-1' || response.status === 403)) {
+                    return refreshTrackingNonce().then(function(refreshed) {
+                        if (!refreshed) {
+                            return;
+                        }
+                        sendAjax(action, data, callback, true);
+                    });
+                }
+
+                var parsed = {};
+                try {
+                    parsed = JSON.parse(body);
+                } catch (error) {
+                    parsed = { success: false };
+                }
+                if (callback) {
+                    callback(parsed);
+                }
+            });
+        })
         .catch(error => {
             if (window.console && adwptrackerData.debug === '1') {
                 console.error('AdWPtracker tracking error:', error);
@@ -43,18 +64,86 @@
         });
     }
 
+    var nonceRefresh = null;
+
+    function refreshTrackingNonce() {
+        if (nonceRefresh) {
+            return nonceRefresh;
+        }
+
+        var formData = new FormData();
+        formData.append('action', 'adwptracker_refresh_nonce');
+        nonceRefresh = fetch(adwptrackerData.ajax_url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            body: formData
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(payload) {
+            nonceRefresh = null;
+            if (payload && payload.success && payload.data && payload.data.nonce) {
+                adwptrackerData.nonce = payload.data.nonce;
+                return true;
+            }
+            return false;
+        })
+        .catch(function() {
+            nonceRefresh = null;
+            return false;
+        });
+
+        return nonceRefresh;
+    }
+
     function isTrackingEnabled() {
         return typeof adwptrackerData !== 'undefined' && adwptrackerData.tracking_enabled === '1';
     }
+
+    // Zone markup uses .adwptracker-ad. Direct shortcodes use .adwptracker-single-ad
+    // and often have no display zone. Both must be eligible for one impression.
+    var AD_SELECTOR = '.adwptracker-ad, .adwptracker-single-ad';
+
+    function eachAd(callback) {
+        document.querySelectorAll(AD_SELECTOR).forEach(callback);
+    }
+
+    function isAdElement(node) {
+        return !!(node && node.classList && (
+            node.classList.contains('adwptracker-ad') ||
+            node.classList.contains('adwptracker-single-ad')
+        ));
+    }
+
+    function isHalfVisible(entry) {
+        return !!(entry && entry.isIntersecting && (entry.intersectionRatio || 0) >= 0.5);
+    }
+
+    function isFullyInViewport(el) {
+        var rect = el.getBoundingClientRect();
+        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        return rect.width > 0 &&
+            rect.height > 0 &&
+            rect.top >= 0 &&
+            rect.left >= 0 &&
+            rect.bottom <= viewportHeight &&
+            rect.right <= viewportWidth;
+    }
     
     /**
-     * Track impression
+     * Track impression. A missing zone is stored as 0.
+     * Visibility stays at 50% of the creative.
      */
     function trackImpression(adElement) {
-        const adId = adElement.getAttribute('data-ad-id');
-        const zoneId = adElement.getAttribute('data-zone-id');
+        var adId = adElement.getAttribute('data-ad-id');
+        var zoneId = adElement.getAttribute('data-zone-id');
+
+        if (!zoneId) {
+            zoneId = '0';
+        }
         
-        if (!isTrackingEnabled() || !adId || !zoneId || adElement.dataset.adwptImpressionTracked === '1') {
+        if (!isTrackingEnabled() || !adId || adElement.dataset.adwptImpressionTracked === '1') {
             return;
         }
 
@@ -71,14 +160,18 @@
     }
     
     /**
-     * Track click
+     * Track click. An empty zone is sent as 0. The string "0" already
+     * passed the old guard, which is why zoneless shortcodes have clicks.
      */
     function trackClick(event, linkElement) {
-        const adId = linkElement.getAttribute('data-ad-id');
-        const zoneId = linkElement.getAttribute('data-zone-id');
-        const targetUrl = linkElement.getAttribute('href');
+        var adId = linkElement.getAttribute('data-ad-id');
+        var zoneId = linkElement.getAttribute('data-zone-id');
+
+        if (!zoneId) {
+            zoneId = '0';
+        }
         
-        if (!isTrackingEnabled() || !adId || !zoneId) {
+        if (!isTrackingEnabled() || !adId) {
             return;
         }
         
@@ -96,20 +189,21 @@
         if ('IntersectionObserver' in window) {
             const observer = new IntersectionObserver(function(entries) {
                 entries.forEach(function(entry) {
-                    // Track when ad is 50% visible
-                    if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
-                        trackImpression(entry.target);
-                        // Unobserve after tracking
-                        observer.unobserve(entry.target);
+                    if (!isHalfVisible(entry)) {
+                        return;
                     }
+                    trackImpression(entry.target);
+                    observer.unobserve(entry.target);
                 });
             }, {
                 threshold: 0.5,
                 rootMargin: '0px'
             });
             
-            // Observe all ad elements
-            document.querySelectorAll('.adwptracker-ad').forEach(function(ad) {
+            eachAd(function(ad) {
+                if (ad.dataset.adwptImpressionTracked === '1') {
+                    return;
+                }
                 observer.observe(ad);
             });
         } else {
@@ -121,41 +215,34 @@
     /**
      * Fallback impression tracking for older browsers
      */
+    var fallbackBound = false;
+
     function setupFallbackImpressionTracking() {
         function checkVisibility() {
-            document.querySelectorAll('.adwptracker-ad').forEach(function(ad) {
-                if (isElementInViewport(ad)) {
+            eachAd(function(ad) {
+                if (isFullyInViewport(ad)) {
                     trackImpression(ad);
                 }
             });
         }
-        
-        function isElementInViewport(el) {
-            const rect = el.getBoundingClientRect();
-            return (
-                rect.top >= 0 &&
-                rect.left >= 0 &&
-                rect.bottom <= (window.innerHeight || document.documentElement.clientHeight) &&
-                rect.right <= (window.innerWidth || document.documentElement.clientWidth)
-            );
-        }
-        
-        // Check on scroll and resize
-        let ticking = false;
-        function onScroll() {
-            if (!ticking) {
-                window.requestAnimationFrame(function() {
-                    checkVisibility();
-                    ticking = false;
-                });
-                ticking = true;
+
+        if (!fallbackBound) {
+            fallbackBound = true;
+            var ticking = false;
+            function onScroll() {
+                if (!ticking) {
+                    window.requestAnimationFrame(function() {
+                        checkVisibility();
+                        ticking = false;
+                    });
+                    ticking = true;
+                }
             }
+
+            window.addEventListener('scroll', onScroll, {passive: true});
+            window.addEventListener('resize', onScroll, {passive: true});
         }
-        
-        window.addEventListener('scroll', onScroll, {passive: true});
-        window.addEventListener('resize', onScroll, {passive: true});
-        
-        // Initial check
+
         checkVisibility();
     }
     
@@ -188,9 +275,9 @@
                     if (mutation.addedNodes.length) {
                         mutation.addedNodes.forEach(function(node) {
                             if (node.nodeType === 1) { // ELEMENT_NODE
-                                if (node.classList && node.classList.contains('adwptracker-ad')) {
+                                if (isAdElement(node)) {
                                     shouldReinitialize = true;
-                                } else if (node.querySelector && node.querySelector('.adwptracker-ad')) {
+                                } else if (node.querySelector && node.querySelector(AD_SELECTOR)) {
                                     shouldReinitialize = true;
                                 }
                             }
@@ -220,20 +307,19 @@
             return;
         }
 
-        // Wait for DOM to be ready
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', function() {
-                setupImpressionTracking();
-                setupClickTracking();
-                setupMutationObserver();
-            });
-        } else {
-            // DOM is already ready
+        function start() {
             setupImpressionTracking();
             setupClickTracking();
             setupMutationObserver();
         }
-        
+
+        // Click listeners are bound once. Impression visibility stays at 50%.
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', start);
+        } else {
+            start();
+        }
+
         // Reinitialize on Elementor preview refresh
         if (typeof elementorFrontend !== 'undefined') {
             elementorFrontend.hooks.addAction('frontend/element_ready/global', function() {

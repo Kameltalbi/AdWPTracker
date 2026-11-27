@@ -208,18 +208,7 @@
         formData.append('ad_id', adId);
         formData.append('zone_id', zoneId);
         
-        fetch(adwptrackerData.ajax_url, {
-            method: 'POST',
-            credentials: 'same-origin',
-            body: formData
-        })
-        .then(response => response.json())
-        .then(data => {
-            // Impression tracked successfully
-        })
-        .catch(error => {
-            console.error('AdWPtracker: Track impression error', error);
-        });
+        sendStickyRequest(formData);
     }
     
     /**
@@ -236,17 +225,40 @@
         formData.append('ad_id', adId);
         formData.append('zone_id', zoneId);
         
+        sendStickyRequest(formData);
+    }
+
+    function sendStickyRequest(formData, retried) {
         fetch(adwptrackerData.ajax_url, {
             method: 'POST',
             credentials: 'same-origin',
+            cache: 'no-store',
             body: formData
         })
-        .then(response => response.json())
-        .then(data => {
-            // Click tracked successfully
+        .then(function(response) {
+            return response.text().then(function(body) {
+                if (!retried && (body === '-1' || response.status === 403)) {
+                    var refresh = new FormData();
+                    refresh.append('action', 'adwptracker_refresh_nonce');
+                    return fetch(adwptrackerData.ajax_url, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        cache: 'no-store',
+                        body: refresh
+                    })
+                    .then(function(nonceResponse) { return nonceResponse.json(); })
+                    .then(function(payload) {
+                        if (payload && payload.success && payload.data && payload.data.nonce) {
+                            adwptrackerData.nonce = payload.data.nonce;
+                            formData.set('nonce', payload.data.nonce);
+                            sendStickyRequest(formData, true);
+                        }
+                    });
+                }
+            });
         })
-        .catch(error => {
-            console.error('AdWPtracker: Track click error', error);
+        .catch(function(error) {
+            console.error('AdWPtracker: Track request error', error);
         });
     }
     

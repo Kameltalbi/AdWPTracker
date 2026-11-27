@@ -32,6 +32,10 @@ class ADWPT_Frontend {
         add_action('wp_ajax_nopriv_adwptracker_track_impression', [$this, 'track_impression']);
         add_action('wp_ajax_adwptracker_track_click', [$this, 'track_click']);
         add_action('wp_ajax_nopriv_adwptracker_track_click', [$this, 'track_click']);
+        add_action('wp_ajax_adwptracker_refresh_nonce', [$this, 'refresh_tracking_nonce']);
+        add_action('wp_ajax_nopriv_adwptracker_refresh_nonce', [$this, 'refresh_tracking_nonce']);
+        add_filter('cmplz_whitelisted_script_tags', [$this, 'whitelist_complianz_scripts']);
+        add_filter('script_loader_tag', [$this, 'mark_tracking_scripts_functional'], 10, 2);
     }
 
     /**
@@ -576,6 +580,7 @@ class ADWPT_Frontend {
      * Track impression via AJAX
      */
     public function track_impression() {
+        nocache_headers();
         check_ajax_referer('adwptracker_tracking', 'nonce');
 
         if (!$this->is_tracking_enabled()) {
@@ -611,6 +616,7 @@ class ADWPT_Frontend {
      * Track click via AJAX
      */
     public function track_click() {
+        nocache_headers();
         check_ajax_referer('adwptracker_tracking', 'nonce');
 
         if (!$this->is_tracking_enabled()) {
@@ -641,6 +647,46 @@ class ADWPT_Frontend {
             'message' => 'Click recorded',
             'redirect_url' => $redirect_url,
         ]);
+    }
+
+    /**
+     * Replace a nonce that expired inside a cached page.
+     * The endpoint records nothing and does not require the old nonce.
+     */
+    public function refresh_tracking_nonce() {
+        nocache_headers();
+
+        if (!$this->is_tracking_enabled()) {
+            wp_send_json_error(['message' => 'Tracking disabled']);
+        }
+
+        wp_send_json_success([
+            'nonce' => wp_create_nonce('adwptracker_tracking'),
+        ]);
+    }
+
+    /**
+     * Keep first-party tracking available when Complianz blocks matched scripts.
+     * Functional means the script is not held for statistics or marketing consent.
+     */
+    public function whitelist_complianz_scripts($tags) {
+        $tags[] = 'assets/js/tracker.js';
+        $tags[] = 'assets/js/sticky-mobile.js';
+        $tags[] = 'adwptrackerData';
+        $tags[] = 'adwptracker_refresh_nonce';
+        return $tags;
+    }
+
+    /**
+     * Mark the tracking files as functional for Complianz 6+.
+     */
+    public function mark_tracking_scripts_functional($tag, $handle) {
+        $handles = ['adwptracker-tracker', 'adwptracker-sticky-mobile'];
+        if (!in_array($handle, $handles, true) || strpos($tag, 'data-category=') !== false) {
+            return $tag;
+        }
+
+        return str_replace('<script ', '<script data-category="functional" data-service="adwptracker" ', $tag);
     }
     
     /**
